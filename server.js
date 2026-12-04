@@ -2,6 +2,7 @@ require("dotenv").config();
 const express = require("express");
 const path = require("path");
 const app = express();
+app.set("trust proxy", 1); // Render อยู่หลังพร็อกซี ทำให้ req.ip เป็น IP ผู้ใช้จริง
 app.disable("x-powered-by");
 app.use((_, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -125,7 +126,7 @@ app.post("/api/analyze", async (req, res) => {
   if (typeof text !== "string" || text.trim().length < 5) return res.status(400).json({ error: "BAD", message: "กรุณาใส่บทความภาษาจีนอย่างน้อย 5 ตัวอักษร" });
   if (text.length > 8000) return res.status(400).json({ error: "BAD", message: "บทความยาวเกิน 8000 ตัวอักษร" });
   const sentences = splitSentences(text);
-  const hints = analyzeChinese(text, level).errors.map((e) => ({ sentenceNo: e.sentenceNo, span: e.position, rule: e.rule }));
+  const hints = analyzeChinese(text, level).errors.map((e) => ({ sentenceNo: e.sentenceNo, span: e.position, rule: e.rule, certain: e.certain }));
   const prompt = `标准: ${rb.label}；当前等级: ${level}（累计词汇量约 ${rb.vocab} 词，仅供参考；无法确认某词的官方等级时 level 写"不确定"，禁止猜测）。
 本级要求: ${rb.expect}。请严格按"本级标准"评价：同一篇作文在不同等级下 ratings 应不同（低于本级应有水平、或明显超纲，都要体现在 vocabFit/structure/content 中）。
 逐句检查下面编号的每一句（sentences 必须覆盖每一句），检查：语法、词汇(是否符合本级)、词语搭配、语义、逻辑、标点。特别注意：
