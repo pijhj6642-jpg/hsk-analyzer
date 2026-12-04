@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HSK 3.0 Writing Analyzer</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+<style>
+body{font-family:"Noto Sans Thai","Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+.zh{font-family:"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;font-size:1.05rem;line-height:1.9}
+@keyframes spin{to{transform:rotate(360deg)}}.sp{animation:spin 1s linear infinite}
+</style>
+</head>
+<body class="bg-slate-50 text-slate-800">
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+const LEVELS_BY = { "2.0": ["1","2","3","4","5","6"], "3.0": ["1","2","3","4","5","6","7-9"] };
+const HKEY = "hsk_history_v1";
+const loadH = () => { try { return JSON.parse(localStorage.getItem(HKEY)) || []; } catch { return []; } };
+const saveH = (h) => { try { localStorage.setItem(HKEY, JSON.stringify(h)); } catch {} };
+const countZh = (t) => (t.match(/[\u4e00-\u9fff]/g) || []).length;
+const countWords = (t) => { try { return [...new Intl.Segmenter("zh", { granularity: "word" }).segment(t)].filter(s => s.isWordLike).length; } catch { return 0; } };
+const post = async (url, body) => {
+  const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.message || "เกิดข้อผิดพลาด (" + r.status + ")");
+  return d;
+};
+const grade = (p) => p >= 90 ? "ดีเยี่ยม 优秀" : p >= 75 ? "ดี 良好" : p >= 60 ? "ผ่าน 及格" : "ควรปรับปรุง 需努力";
+
+const Card = ({ title, children, color = "blue" }) => (
+  <section className="bg-white rounded-2xl shadow-sm border border-slate-100 p-4 sm:p-5 mb-4">
+    <h3 className={"font-bold mb-3 " + (color === "green" ? "text-emerald-700" : "text-blue-800")}>{title}</h3>
+    {children}
+  </section>
+);
+const Zh = ({ children, cls = "" }) => <span className={"zh " + cls}>{children}</span>;
+
+function Bar({ label, v, max }) {
+  return (<div className="mb-2"><div className="flex justify-between text-sm"><span>{label}</span><b>{v}/{max}</b></div>
+    <div className="h-2 bg-slate-100 rounded"><div className="h-2 rounded bg-gradient-to-r from-blue-500 to-emerald-500" style={{ width: (v / max * 100) + "%" }} /></div></div>);
+}
+
+function Chart({ data }) {
+  if (data.length < 2) return <p className="text-sm text-slate-500">ตรวจอย่างน้อย 2 ครั้งเพื่อดูกราฟพัฒนาการ</p>;
+  const W = 300, H = 120, pts = (k, m) => data.map((d, i) => (10 + i * (W - 20) / (data.length - 1)) + "," + (H - 10 - (d.scores[k] / m) * (H - 20))).join(" ");
+  return (<div><svg viewBox={`0 0 ${W} ${H}`} className="w-full">
+    <polyline fill="none" stroke="#2563eb" strokeWidth="2" points={pts("grammar", 20)} />
+    <polyline fill="none" stroke="#10b981" strokeWidth="2" points={pts("vocab", 15)} /></svg>
+    <p className="text-xs"><span className="text-blue-600">● 语法 (ไวยากรณ์)</span> &nbsp; <span className="text-emerald-600">● 词汇 (คำศัพท์)</span> — สัดส่วนเทียบคะแนนเต็มแต่ละหมวด</p></div>);
+}
+
+function Results({ r, level, text }) {
+  const s = r.scores || {}; const total = (s.content || 0) + (s.grammar || 0) + (s.vocab || 0) + (s.structure || 0); const pct = Math.round(total / 60 * 100);
+  const [ex, setEx] = useState(null), [exErr, setExErr] = useState(""), [busy, setBusy] = useState(false), [show, setShow] = useState({});
+  const gen = async () => { setBusy(true); setExErr(""); try { setEx((await post("/api/exercises", { errors: r.grammar, level, version: r.meta?.version })).items); } catch (e) { setExErr(e.message); } setBusy(false); };
+  const rp = r.report || {}; const st = r.structure || {};
+  return (<div>
+    <Card title="评分系统 · คะแนนรวม">
+      <div className="flex items-center gap-4 mb-3"><div className="text-4xl font-extrabold text-blue-700">{total}<span className="text-lg text-slate-400">/60</span></div>
+        <div><div className="font-bold text-emerald-600">{pct}% · {grade(pct)}</div><div className="text-xs text-slate-500">เกณฑ์ฝึกเขียนของเว็บไซต์ ไม่ใช่คะแนนสอบจริงของ CTI</div>
+          {r.meta && <div className="text-xs text-blue-700 mt-1">{r.meta.label} · 等级 {r.meta.level} · <span className="zh !text-xs">{r.meta.expect}</span>{r.meta.tooShort && <b className="text-amber-600"> · สั้นกว่าที่ระดับนี้คาดหวัง ({r.meta.chars}/{r.meta.minChars} ตัว)</b>}{r.meta.duplicatesRemoved > 0 && <span> · รวมข้อผิดซ้ำ {r.meta.duplicatesRemoved} จุด (หักครั้งเดียว)</span>}</div>}</div></div>
+      <Bar label="内容完成度" v={s.content || 0} max={15} /><Bar label="语法与语言表达" v={s.grammar || 0} max={20} />
+      <Bar label="词汇运用" v={s.vocab || 0} max={15} /><Bar label="文章结构与逻辑" v={s.structure || 0} max={10} />
+      {r.scoreNotes_th && <p className="text-sm mt-2 text-slate-600">{r.scoreNotes_th}</p>}
+    </Card>
+    {(r.sentences || []).length > 0 && <Card title="逐句检查 · ตรวจทีละประโยค">
+      {r.sentences.map(s => (<div key={s.no} className={"text-sm mb-2 p-2 rounded " + (s.ok ? "bg-emerald-50" : "bg-rose-50")}>
+        <b>{s.ok ? "✅" : "❌"} {s.no}.</b> <Zh>{s.text}</Zh>{s.comment_zh && <div className="zh text-sm">{s.comment_zh}</div>}{s.comment_th && <div className="text-slate-600">{s.comment_th}</div>}</div>))}
+    </Card>}
+    <Card title={`语法分析 · ข้อผิดพลาดที่พบ (${(r.grammar || []).length})`}>
+      {!(r.grammar || []).length && <p className="text-sm text-emerald-700">ไม่พบข้อผิดพลาดทางไวยากรณ์ 👍</p>}
+      {(r.grammar || []).map((g, i) => (<div key={i} className="border-l-4 border-rose-400 bg-rose-50/50 rounded p-3 mb-3 text-sm">
+        <div className="text-xs text-slate-500 mb-1">{g.type} · {g.position} {g.certain === false && <b className="text-amber-600">· (ไม่แน่ใจ)</b>}</div>
+        <div><span className="text-rose-600">✗ </span><Zh cls="line-through">{g.original}</Zh></div>
+        <div><span className="text-emerald-600">✓ </span><Zh>{g.corrected}</Zh></div>
+        {g.explanation_zh && <p className="mt-1 zh">{g.explanation_zh}</p>}<p className="mt-1">{g.explanation_th}</p>{g.deduct != null && <p className="text-xs text-rose-600">扣分 หักคะแนน: -{g.deduct} ({g.bucket}, {g.severity})</p>}<p className="text-slate-500">กฎ: {g.rule}</p>
+        {g.example_zh && <p className="mt-1"><Zh>{g.example_zh}</Zh> <span className="text-slate-500">— {g.example_th}</span></p>}</div>))}
+      {(r.suggestions || []).length > 0 && <><h4 className="font-semibold mt-3 mb-2 text-amber-700">💡 ข้อเสนอแนะด้านสำนวน (ไม่ใช่ข้อผิด)</h4>
+        {r.suggestions.map((g, i) => (<div key={i} className="border-l-4 border-amber-300 bg-amber-50 rounded p-3 mb-2 text-sm"><Zh>{g.original}</Zh> → <Zh>{g.better}</Zh><p>{g.explanation_th}</p></div>))}</>}
+    </Card>
+    <Card title="词汇分析 · คำศัพท์" color="green">
+      <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left text-slate-500"><th>词</th><th>拼音</th><th>แปล</th><th>HSK</th><th>หมายเหตุ</th></tr></thead>
+        <tbody>{(r.vocab || []).map((v, i) => (<tr key={i} className="border-t"><td><Zh>{v.word}</Zh></td><td>{v.pinyin}</td><td>{v.meaning_th}</td><td>{v.level}</td><td>{v.note_th}</td></tr>))}</tbody></table></div>
+    </Card>
+    <Card title="文章结构分析 · โครงสร้างบทความ">
+      {Object.keys(st).map(k => (<div key={k} className="text-sm mb-2"><b>{st[k].ok === false ? "⚠️" : "✅"} {k}</b> — {st[k].comment_th}</div>))}
+    </Card>
+    <Card title="文章修改 · บทความ 3 รูปแบบ">
+      {[["原文", text], ["修改版", r.versions?.revised], ["优秀表达版", r.versions?.excellent]].map(([t, c]) => (<div key={t} className="mb-3"><div className="font-semibold text-blue-700 text-sm">{t}</div><div className="zh whitespace-pre-wrap bg-slate-50 rounded p-3">{c}</div></div>))}
+      <ul className="list-disc ml-5 text-sm">{(r.versions?.changes_th || []).map((c, i) => <li key={i}>{c}</li>)}</ul>
+    </Card>
+    <Card title="学习报告 · รายงานผล" color="green">
+      <div className="grid sm:grid-cols-2 gap-3 text-sm">
+        <div><b>💪 จุดแข็ง</b><ul className="list-disc ml-5">{(rp.strengths || []).map((x, i) => <li key={i}>{x}</li>)}</ul></div>
+        <div><b>🔧 จุดอ่อน</b><ul className="list-disc ml-5">{(rp.weaknesses || []).map((x, i) => <li key={i}>{x}</li>)}</ul></div>
+        <div><b>Top 5 ข้อผิดพลาด</b><ol className="list-decimal ml-5">{(rp.top_errors || []).slice(0, 5).map((x, i) => <li key={i}>{x}</li>)}</ol></div>
+        <div><b>ไวยากรณ์ที่ควรทบทวน</b><ul className="list-disc ml-5">{(rp.review_grammar || []).map((x, i) => <li key={i}>{x}</li>)}</ul></div>
+        <div><b>คำศัพท์ที่ควรเรียนเพิ่ม</b><ul className="list-disc ml-5">{(rp.new_vocab || []).map((x, i) => <li key={i}><Zh>{x.word}</Zh> {x.pinyin} {x.meaning_th}</li>)}</ul></div>
+        <div><b>แผน 7 วัน</b><ol className="list-decimal ml-5">{(rp.plan7 || []).map((x, i) => <li key={i}>{x}</li>)}</ol></div>
+      </div><p className="mt-3 text-sm"><b>🎯 เป้าหมายครั้งต่อไป:</b> {rp.next_goal}</p>
+    </Card>
+    <Card title="练习模式 · แบบฝึกหัดจากข้อผิดพลาดของคุณ">
+      {!ex && <button onClick={gen} disabled={busy} className="bg-emerald-600 text-white px-4 py-2 rounded-lg disabled:opacity-50">{busy ? "กำลังสร้าง..." : "สร้างแบบฝึกหัด"}</button>}
+      {exErr && <p className="text-rose-600 text-sm mt-2">{exErr}</p>}
+      {(ex || []).map((q, i) => (<div key={i} className="border rounded p-3 mt-3 text-sm"><div className="text-xs text-slate-500">{i + 1}. {q.type}</div><div className="zh">{q.question}</div>
+        {(q.options || []).length > 0 && <div className="zh text-sm">{q.options.join("  |  ")}</div>}
+        <button className="text-blue-600 underline mt-1" onClick={() => setShow({ ...show, [i]: !show[i] })}>{show[i] ? "ซ่อนเฉลย" : "ดูเฉลย"}</button>
+        {show[i] && <div className="mt-1"><Zh>{q.answer}</Zh><p>{q.explain_th}</p></div>}</div>))}
+    </Card>
+  </div>);
+}
+
+function App() {
+  const [tab, setTab] = useState("home"), [level, setLevel] = useState("4"), [version, setVersion] = useState("3.0"), [text, setText] = useState("");
+  const [loading, setLoading] = useState(false), [err, setErr] = useState(""), [res, setRes] = useState(null), [ms, setMs] = useState(null);
+  const [hist, setHist] = useState(loadH), [status, setStatus] = useState(null), [view, setView] = useState(null);
+  useEffect(() => { fetch("/api/status").then(r => r.json()).then(setStatus).catch(() => setStatus({ ready: false, offline: true })); }, []);
+  const run = async () => {
+    setErr(""); setRes(null); setLoading(true); const t0 = performance.now();
+    try {
+      const out = await post("/api/analyze", { text, level, version }); const took = performance.now() - t0; setMs(took); setRes(out);
+      const s = out.scores || {}; const total = (s.content || 0) + (s.grammar || 0) + (s.vocab || 0) + (s.structure || 0);
+      const h = [...hist, { id: Date.now(), date: new Date().toLocaleString("th-TH"), level, version, text, scores: s, total, result: out }].slice(-30); setHist(h); saveH(h);
+    } catch (e) { setErr(e.message); }
+    setLoading(false);
+  };
+  const first = useRef(true);
+  useEffect(() => { if (first.current) { first.current = false; return; } if (res && !loading && text.trim()) run(); }, [version, level]); // เปลี่ยนเวอร์ชัน/ระดับ -> ตรวจใหม่ด้วยเกณฑ์ของระดับนั้น
+  const Tab = ({ id, children }) => <button onClick={() => { setTab(id); setView(null); }} className={"px-4 py-2 rounded-full text-sm font-medium " + (tab === id ? "bg-blue-600 text-white" : "bg-white text-blue-700 border")}>{children}</button>;
+  return (<div className="max-w-3xl mx-auto p-4">
+    <header className="rounded-2xl bg-gradient-to-r from-blue-700 to-emerald-500 text-white p-5 mb-4">
+      <h1 className="text-2xl font-extrabold">HSK 3.0 Writing Analyzer</h1>
+      <p className="text-sm opacity-90">ตรวจและวิเคราะห์งานเขียนภาษาจีน · 语法 · 词汇 · 结构 · 评分</p></header>
+    {status && !status.ready && <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded-xl p-3 mb-4 text-sm">
+      {status.offline ? "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — รัน npm start แล้วเปิด http://localhost:3000" : "ยังไม่ได้ตั้งค่า API Key: คัดลอก .env.example เป็น .env ใส่ ANTHROPIC_API_KEY แล้วรีสตาร์ตเซิร์ฟเวอร์"}</div>}
+    <nav className="flex gap-2 mb-4"><Tab id="home">ตรวจบทความ</Tab><Tab id="hist">历史记录 ({hist.length})</Tab></nav>
+    {tab === "home" && <>
+      <Card title="วางบทความภาษาจีน">
+        <div className="flex flex-wrap gap-2 mb-3 items-center">{["2.0","3.0"].map(v => <button key={v} onClick={() => { setVersion(v); if (v === "2.0" && level === "7-9") setLevel("6"); }} className={"px-3 py-1 rounded-full text-sm border " + (version === v ? "bg-blue-600 text-white border-blue-600" : "bg-white")}>HSK {v}</button>)}
+          <span className="text-sm">ระดับ:</span>
+          {LEVELS_BY[version].map(l => <button key={l} onClick={() => setLevel(l)} className={"px-3 py-1 rounded-full text-sm border " + (level === l ? "bg-emerald-600 text-white border-emerald-600" : "bg-white")}>{l}</button>)}</div>
+        <textarea value={text} onChange={e => setText(e.target.value)} rows={10} placeholder="在这里输入你的文章…" className="zh w-full border rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-blue-400" />
+        <div className="flex flex-wrap justify-between items-center mt-2 text-sm text-slate-500">
+          <span>ตัวอักษรจีน {countZh(text)} · คำ {countWords(text)}{ms != null && " · วิเคราะห์ใช้เวลา " + (ms / 1000).toFixed(1) + " วินาที"}</span>
+          <span className="flex gap-2"><button onClick={() => { setText(""); setRes(null); setErr(""); setMs(null); }} className="px-4 py-2 rounded-lg border">ล้างข้อความ</button>
+            <button onClick={run} disabled={loading || !text.trim()} className="px-5 py-2 rounded-lg bg-blue-600 text-white font-semibold disabled:opacity-50">ตรวจสอบบทความ</button></span></div>
+      </Card>
+      {loading && <div className="text-center p-8"><div className="sp w-10 h-10 border-4 border-blue-200 border-t-blue-600 rounded-full mx-auto mb-3" /><p className="text-sm text-slate-600">กำลังวิเคราะห์ 语法 · 词汇 · 结构 … (อาจใช้ 20-60 วินาที)</p></div>}
+      {err && <div className="bg-rose-50 border border-rose-300 text-rose-700 rounded-xl p-3 text-sm">{err}</div>}
+      {res && <Results r={res} level={level} text={text} />}
+    </>}
+    {tab === "hist" && (view ? <><button className="text-blue-600 mb-3" onClick={() => setView(null)}>← กลับ</button><Results r={view.result} level={view.level} text={view.text} /></> : <>
+      <Card title="พัฒนาการ 进步曲线"><Chart data={hist} /></Card>
+      <Card title="รายการที่ตรวจแล้ว">
+        {!hist.length && <p className="text-sm text-slate-500">ยังไม่มีประวัติ</p>}
+        {[...hist].reverse().map((h, i, a) => { const prev = a[i + 1]; const d = prev ? h.total - prev.total : null; return (
+          <div key={h.id} className="flex justify-between items-center border-t py-2 text-sm"><button className="text-left" onClick={() => setView(h)}>
+            <div className="font-semibold">HSK {h.level} · {h.total}/60 {d != null && <span className={d >= 0 ? "text-emerald-600" : "text-rose-600"}>({d >= 0 ? "+" : ""}{d})</span>}</div>
+            <div className="text-xs text-slate-500">{h.date} · <Zh cls="!text-xs">{h.text.slice(0, 20)}…</Zh></div></button>
+            <button className="text-rose-500 text-xs" onClick={() => { const n = hist.filter(x => x.id !== h.id); setHist(n); saveH(n); }}>ลบ</button></div>); })}
+      </Card></>)}
+    <footer className="text-xs text-slate-400 text-center mt-6">คะแนนเป็นเกณฑ์ฝึกเขียนเท่านั้น ไม่ใช่คะแนนสอบ HSK/CTI จริง · ผลจาก AI อาจคลาดเคลื่อน ควรตรวจสอบกับครู</footer>
+  </div>);
+}
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
